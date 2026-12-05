@@ -1,53 +1,77 @@
 # AquaTrade MLOps
 
-A local Python pipeline for exploring monthly aquaculture-related trade records,
-persisting analytical facts in DuckDB, and comparing recursive forecasts with simple
-baselines. It demonstrates reproducible ML evaluation and lightweight file-backed
-model management. It is a portfolio prototype, with no hosted service or production
-operations claim.
+A local Python data-engineering and time-series forecasting pipeline for monthly US aquaculture trade records. It ingests raw trade CSVs into DuckDB, runs leakage-free recursive multi-step forecasting tournaments against statistical baselines, tracks experiments and versioned model artifacts locally, and compares historical feature distributions with PSI.
 
-The forecasting problem is to predict the next H monthly values for one commodity,
-partner aggregate, and nonnegative trade measure using observations available at the
-forecast origin. The bundled labels describe US imports and exports; they do not
-establish global bilateral trade coverage.
+> **Scope note:** This is a local, reproducible portfolio prototype—not a hosted service or production deployment. The bundled dataset labels describe US imports and exports (not full bilateral global trade).
 
-## Implemented capabilities and architecture
+---
 
-- CSV ingestion, schema checks, monthly aggregation, unit prices and trade balances.
-- DuckDB facts, dimension views, partner summaries, and appended forecast history.
-- Naive, seasonal naive, moving average, linear regression, Ridge, random forest,
-  and gradient boosting candidates with chronological recursive validation.
-- Local joblib registry, JSON experiment records and per-series evaluation reports.
-- PSI distribution comparison with explicit insufficient-data handling.
+## Architecture & Workflow
 
-The stack is Python 3.12, pandas, NumPy, DuckDB, scikit-learn, SciPy, joblib and pytest;
-Ruff checks code style. Direct dependencies and transitive constraints are pinned.
-Python 3.12 is the validated and CI-supported environment; other versions are unverified.
-
-The existing layers are preserved: `domain` contains dataclasses and validation;
-`use_cases` contains ETL, forecasting and orchestration; `infrastructure` contains CSV
-and DuckDB access; `adapters` contains mapping and console presentation; `mlops`
-contains local lifecycle utilities. This is a layered design inspired by Clean
-Architecture, not strict dependency inversion or a complete DDD implementation:
-application orchestration imports concrete infrastructure, and domain validation uses
-pandas. Dimension objects are views over facts, not a normalized dimensional warehouse.
+The codebase follows a layered layout inspired by Clean Architecture (`domain`, `use_cases`, `infrastructure`, `adapters`, `mlops`). Pragmatically, `AquaTradePipeline` wires concrete infrastructure directly, `domain/validation.py` operates on pandas DataFrames, and dimensional objects (`dim_commodity`, `dim_geography`) are DuckDB views over `fact_trade` rather than normalized physical tables.
 
 ```mermaid
 flowchart LR
-  CSV[Raw CSV] --> ETL[Monthly ETL]
-  ETL --> Quality[Quality report]
-  ETL --> DB[(DuckDB facts and views)]
-  DB --> Origins[Expanding forecast origins]
-  Origins --> Candidates[Baselines and recursive regressors]
-  Candidates --> Selection[Validation MAE selection]
-  Selection --> Refit[Refit on all observed history]
-  Refit --> Forecasts[Future forecasts and heuristic bands]
-  Forecasts --> Registry[Local registry and JSON reports]
+  CSV[Raw CSV] --> ETL[Monthly ETL & Validation]
+  ETL --> Quality[Data Quality Report]
+  ETL --> DB[(DuckDB Facts & Views)]
+  DB --> Origins[Expanding Forecast Origins]
+  Origins --> Candidates[3 Baselines + 4 Recursive ML Regressors]
+  Candidates --> Selection[Validation MAE Selection]
+  Selection --> Refit[Refit Winner on Full History]
+  Refit --> Forecasts[Future Forecasts & Heuristic Bands]
+  Forecasts --> Registry[Local Joblib Registry & JSON Reports]
   Forecasts --> DB
-  ETL --> PSI[Historical distribution comparison]
+  ETL --> PSI[Exploratory PSI Comparison]
 ```
 
-## Installation and reproducible execution
+### Core Capabilities
+
+- **ETL & Data Quality (`src/use_cases/etl_pipeline.py`, `src/domain/validation.py`):** Schema checks, nonnegative/finite measurement enforcement, monthly aggregation preserving nullable `HS_CODE` keys, derived unit prices and trade balances, and IQR outlier profiling.
+- **Analytical Storage (`src/infrastructure/db/`, `src/infrastructure/repositories/`):** DuckDB fact persistence (`fact_trade`), dimensional/summary SQL views (`dim_commodity`, `dim_geography`, `v_monthly_commodity_summary`, `v_top_trading_partners`), and append-only forecast history (`fact_forecasts`).
+- **Recursive Forecasting Tournament (`src/use_cases/forecast_service.py`):** Compares `Naive`, `SeasonalNaive`, `MovingAverage`, `LinearTrend` (legacy name for `LinearRegression` over all engineered features), `RidgeRegression` (`StandardScaler` + `Ridge`), `RandomForest`, and `GradientBoosting` across identical expanding-window, nonoverlapping $H$-month blocks.
+- **Local MLOps Utilities (`src/mlops/`):** Atomic JSON storage (`storage.py`), UUID-versioned `joblib` model registry (`registry.py`), run/dataset SHA-256 experiment tracking (`tracker.py`), and Population Stability Index comparison (`monitoring.py`).
+
+---
+
+## Project Structure
+
+```text
+aquatrade-mlops/
+├── main.py                              # CLI entrypoint (--step all|etl|inspect|forecast|stats|models|runs)
+├── pyproject.toml                       # pytest and Ruff configuration (Python 3.12)
+├── requirements.txt                     # Pinned runtime dependencies (-c constraints.txt)
+├── requirements-dev.txt                 # Pinned dev/test/lint dependencies
+├── constraints.txt                      # Pinned transitive dependency lock
+├── .github/workflows/tests.yml          # CI: Ruff lint/format + pytest on Python 3.12
+├── scripts/
+│   └── benchmark.py                     # Reproducible single-series comparison without mutating stores
+├── src/
+│   ├── config.py                        # Central AppConfig dataclass & path resolution
+│   ├── domain/                          # Dataclasses, custom exceptions, schema/quality validation
+│   ├── infrastructure/                  # CSV loader, DuckDB client, TradeRepository
+│   ├── use_cases/                       # ETLService, ForecastService, AquaTradePipeline orchestrator
+│   ├── adapters/                        # Domain mappers, DataInspector, ConsoleReporter
+│   └── mlops/                           # ModelRegistry, ExperimentTracker, DataDriftMonitor, atomic storage
+├── tests/                               # 8 synthetic test suites (57 pytest cases)
+├── docs/
+│   ├── DATA.md                          # Verified dataset profile, schema dictionary, provenance status
+│   ├── BENCHMARK.md                     # Reproducible benchmark protocol and caveats
+│   ├── benchmark-example.json           # Checked-in benchmark artifact with input SHA-256
+│   └── ENGINEERING_AUDIT.md             # Full audit report and prioritized technical debt
+└── data/
+    ├── raw/Aquaculture_Trade_Filtered.csv
+    ├── models/                          # Local registry index & legacy metadata
+    └── experiments/                     # Local run summaries
+```
+
+---
+
+## Setup & Usage
+
+Python **3.12** is the validated and CI-supported environment. Keep `constraints.txt` alongside `requirements.txt` and `requirements-dev.txt`.
+
+### Installation & Verification
 
 ```bash
 git clone https://github.com/karsterr/aquatrade-mlops.git
@@ -55,18 +79,18 @@ cd aquatrade-mlops
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
+
+# Run test suite and code quality checks
 python -m pytest -q
 ruff check .
 ruff format --check .
 ```
 
-For runtime only, install `requirements.txt`. Keep `constraints.txt` with both
-requirements files. These pins reproduce the audit environment; update them together
-and rerun validation when changing dependencies.
+For runtime-only dependencies, install `requirements.txt`.
 
-Expected input: `data/raw/Aquaculture_Trade_Filtered.csv`. Read the
-[data dictionary and unresolved provenance/license status](docs/DATA.md) before reuse.
-No dataset download service is implemented.
+### Pipeline CLI Commands
+
+Expected input: `data/raw/Aquaculture_Trade_Filtered.csv` (no download service is bundled; see [docs/DATA.md](docs/DATA.md) before reuse).
 
 ```bash
 python main.py --step etl
@@ -78,112 +102,63 @@ python main.py --step runs
 python main.py --step all --top-n 1 --horizon 12
 ```
 
-`forecast` and `stats` require ETL persistence first. `all` performs ETL, inspection,
-persistence, forecasting, and PSI and tracks the pipeline run. `inspect` reads and
-transforms the CSV without saving facts. `--raw-path` and `--db-path` override input
-and database paths; relative paths resolve from the repository root. `--top-n` and
-`--horizon` require positive integers. The default evaluation window is 24 months;
-horizons above that require configuring `AppConfig.default_test_split_months` through
-Python. Series without enough history are reported and skipped. Invalid data or
-unexpected training/persistence failures propagate, and tracked full runs are marked
-failed. A run can legitimately have no forecasts; inspect its output and report count.
-The bundled dataset currently causes the default top-ranked full run to stop on
-missing targets. ETL/inspection remain usable; the named complete-series benchmark
-below is the verified real-data forecasting path. A reporting policy is required
-before running forecasts across incomplete top-ranked series.
+- `--raw-path` and `--db-path` override input CSV and DuckDB paths (relative paths resolve from repo root).
+- `--top-n` and `--horizon` require positive integers. `forecast` and `stats` require ETL persistence first.
+- `all` runs ETL, inspection, DuckDB persistence, forecasting, and PSI tracking under an experiment run.
+- **Data-readiness note:** Because missing months are explicitly rejected rather than silently imputed, the default top-ranked `--step all` / `--step forecast` run stops on missing target observations in the bundled CSV. ETL and inspection run cleanly on the full dataset; use the benchmark script below for the verified real-data forecasting path.
 
-Outputs are local under `data/processed`, `data/models`, `data/experiments` and
-`data/reports`. New generated files are ignored. ETL replaces facts; forecasts append.
-Use a temporary `AppConfig(base_dir=..., ...)` for isolated experiments, including
-model, experiment and report directories. The CLI only exposes input/database paths.
+### Reproducible Single-Series Benchmark
 
-## Forecast methodology and interpretation
+Runs ETL and the 7-model recursive tournament on a complete series without mutating DuckDB, the model registry, or experiment logs:
 
-The final evaluation window is divided into complete, nonoverlapping H-month blocks,
-right-aligned to the last observed month. The effective window can be smaller than
-24 months when H does not divide 24 or history is short. Each origin expands the
-training prefix; all candidates receive exactly the same origins, targets and horizon.
-At least 12 training months are required. Regressors participate only when the first
-origin provides more than ten training rows after the 12-month lag warm-up; otherwise
-all origins compare baselines only. The configured minimum total history is 36 months.
+```bash
+python -m scripts.benchmark \
+  --commodity "Pacific salmon, frozen" \
+  --metric export_vlu \
+  --horizon 12 \
+  --evaluation-months 24 \
+  --output /tmp/aquatrade-benchmark.json
+```
 
-Features include shifted lags 1/2/3/6/12, shifted rolling summaries 3/6/12, calendar
-seasonality and trend. Every ML evaluation step recursively feeds predictions back
-into features, using the same helper as future inference. Future observations never
-enter that origin's features. Negative model outputs are clipped to zero before
-recursion and scoring; nonfinite outputs fail explicitly. Ridge uses a scaler fitted only on each training prefix. Models with random behavior
-use seed 42. `LinearTrend` is retained as a legacy name for a linear regressor over
-all engineered features, not a trend-only model.
+---
 
-Naive repeats the final value; seasonal naive repeats the last 12 months; moving
-average repeats the final six-month mean. All are fixed-origin multi-step forecasts.
-Selection uses unrounded MAE, which has the same within-series ranking as WAPE when
-its denominator is positive. Stable ties favor earlier candidates, starting with
-Naive. The winner is refit on full observed history for future predictions.
+## Forecasting Methodology & MLOps Notes
 
-MAE and RMSE retain target units. WAPE is total absolute error divided by total
-absolute actual value. MAPE averages relative error over **nonzero actuals only**;
-it is sensitive to near-zero values and excludes zero-target errors, which MAE and
-WAPE still include. Percentage metrics are stored as fractions. WAPE and MAPE are
-undefined for all-zero targets; R² is undefined for fewer than two or constant targets.
-Undefined values are NaN in Python and JSON null on disk. These definitions deliberately
-replace epsilon-adjusted legacy metrics; old and new scores are not comparable.
+- **Recursive Leakage-Free Validation:** The final evaluation window (default 24 months) is split into complete, nonoverlapping $H$-month blocks right-aligned to the last observed month. Features use shifted lags (`1, 2, 3, 6, 12`), shifted rolling stats (`3, 6, 12`), calendar cyclical encodings, and linear trend. At every multi-step horizon step, model predictions are fed back recursively—future actuals never enter features. `RidgeRegression` fits `StandardScaler` strictly on each training prefix; negative outputs are clipped to zero; fixed seed `42` is used where applicable.
+- **Metrics & Selection:** Champions are selected by unrounded validation **MAE** (equivalent to **WAPE** ranking when targets are positive; ties favor earlier candidates starting with `Naive`). **MAPE** averages relative error over nonzero actuals only; undefined percentages or $R^2$ persist as `NaN` in Python and `null` in JSON.
+- **Heuristic Uncertainty Bands:** Forecast bounds use validation RMSE/MAE scaled by $\sqrt{h}$ and a normal multiplier from `confidence_level`. They are **uncalibrated heuristic bands**, not validated 95% prediction intervals.
+- **Storage & Monitoring:** JSON writes use atomic replacement and reject corrupt indexes, assuming a single writer (no file locks or cross-file transactions). Only load trusted `.joblib` artifacts. PSI compares pre-2010 vs. post-2010 feature distributions as an exploratory check (requiring $\ge 10$ finite samples per window), not online drift detection.
 
-Scores select models and are **validation results**, not an independent estimate of
-the selected model's generalization performance. Top commodities are also selected
-using full-history trade totals. Reserve an outer holdout and freeze series selection
-before making accuracy claims. No ML superiority is assumed.
+---
 
-Bounds use validation RMSE/MAE and a square-root horizon multiplier. The legacy
-`confidence_level` setting controls a normal multiplier only. These are **uncalibrated
-heuristic uncertainty bands**, neither confidence intervals nor validated 95%
-prediction intervals. No empirical coverage claim is made.
+## Verified Results
 
-For a reproducible candidate comparison without mutating tracked stores, see
-[the benchmark procedure](docs/BENCHMARK.md). Reports contain origins, horizon,
-candidate metrics and uncertainty labels.
+### Automated Quality & Real-Data ETL Profile
 
-## Tracking, registry and monitoring
+- **CI & Test Suite:** **57 passed, 0 failed, 0 skipped** across 8 test modules in `tests/` (synthetic fixtures covering E2E pipeline, recursive leakage regression, horizon/zero/missing validation, ETL, DuckDB, registry, tracker, PSI, and CLI errors), plus clean `ruff check` and `ruff format --check` on Python 3.12 (see [docs/ENGINEERING_AUDIT.md](docs/ENGINEERING_AUDIT.md)).
+- **Bundled CSV Profile (`docs/DATA.md`):** 283,178 raw rows (Jan 1989–Apr 2016, 328 months, 176 geography labels, 130 commodity descriptions) transformed into **125,453 monthly facts** (retaining 43,237 facts with missing `HS_CODE`).
 
-`all` writes a unique run record and SHA-256 of the complete transformed CSV
-representation. It logs configuration, quality counts, runtime and aggregate champion
-MAPE; undefined percentages persist as null. Each forecast writes a unique JSON report
-with all candidate metrics and origins; active full runs link these reports.
+### Illustrative Single-Series Benchmark (`docs/benchmark-example.json`)
 
-Registry versions default to UUID-based identifiers. Explicit duplicate versions are
-rejected. New paths are relative to the registry directory. Legacy absolute metadata
-is preserved and may reference unavailable artifacts. Only load trusted joblib files:
-deserialization can execute code. A stored estimator alone is not a self-contained
-forecast serving bundle; history and feature/preprocessing contracts are still needed.
+Measured on `Pacific salmon, frozen` (`export_vlu`, `World`, 328 monthly observations, two nonoverlapping 12-month origins at Apr 2014 and Apr 2015, 24 scored predictions per candidate):
 
-JSON files use atomic replacement, and corrupt indexes raise errors. Stores assume
-one writer; there is no cross-file transaction, concurrent writer lock, or automatic
-recovery from interrupted runs. Individual RUNNING records survive a process crash;
-only finalized runs appear in the summary index. Direct `forecast` writes reports
-and registry versions but does not create an experiment run.
+| Candidate | MAE (U.S.$) | RMSE (U.S.$) | WAPE | MAPE (nonzero) | $R^2$ |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **GradientBoosting** | **10,355,200** | **16,750,854** | **23.28%** | **24.25%** | **0.9026** |
+| RandomForest | 12,076,065 | 19,082,701 | 27.15% | 26.07% | 0.8736 |
+| SeasonalNaive | 12,310,049 | 20,228,577 | 27.68% | 29.96% | 0.8580 |
+| RidgeRegression | 14,630,546 | 22,564,588 | 32.90% | 43.66% | 0.8233 |
+| LinearTrend | 16,498,424 | 23,976,060 | 37.10% | 59.60% | 0.8005 |
+| MovingAverage | 35,008,816 | 61,450,454 | 78.72% | 67.89% | -0.3102 |
+| Naive | 36,630,883 | 64,565,531 | 82.37% | 55.46% | -0.4464 |
 
-PSI compares distributions, not model accuracy. The orchestrator retains a fixed
-2010 historical/recent split, which is an exploratory comparison, not online drift
-monitoring. At least ten finite observations per population are needed; no eligible
-features yields INSUFFICIENT_DATA. Thresholds 0.1/0.25 are heuristics, not hypothesis
-tests. Commodity mixtures, missing values and seasonality can confound the comparison.
+> **Interpretation caveat:** These scores select the champion on the same two validation blocks and therefore carry selection bias. They are an illustrative, reproducible comparison—not an outer-holdout generalization claim or proof of project-wide ML superiority. See [docs/BENCHMARK.md](docs/BENCHMARK.md) for full details.
 
-## Tests, CI and limitations
+---
 
-Tests use isolated temporary storage and synthetic data, including end-to-end
-forecasting, leakage regression, horizon handling, zero/missing observations, ETL,
-DuckDB, registry, tracker, PSI and CLI errors. GitHub Actions runs pytest and Ruff on
-pull requests and pushes to main with read-only permissions and no secrets. Local
-validation and remote CI status are reported separately in the engineering report.
+## Limitations & Licensing
 
-The raw data is historical, has missing classifications and incomplete measures, and
-has unresolved provenance and redistribution rights. Missing months are rejected,
-not silently filled. The pipeline has no API, deployment, scheduler, alert service,
-or concurrent storage guarantees. Data quality warnings do not automatically block
-persistence. Software has **no license file**; the owner must choose terms separately
-from dataset rights. MIT or Apache-2.0 are options to consider; neither is applied.
-
-Next priorities: establish data rights and reporting semantics, reserve independent
-holdouts, package reproducible inference history/contracts, calibrate uncertainty on
-separate origins, and improve interrupted-run recovery. Detailed findings and
-prioritized debt are in [the engineering audit](docs/ENGINEERING_AUDIT.md).
+- **Dataset provenance:** `data/raw/Aquaculture_Trade_Filtered.csv` has unresolved upstream provenance and redistribution rights; see [docs/DATA.md](docs/DATA.md) before redistributing.
+- **Software license:** No `LICENSE` file is currently applied to the repository.
+- **Legacy tracked metadata:** Historic JSON files under `data/models/` and `data/experiments/` are preserved from pre-audit runs and are not comparable to the current recursive evaluation protocol.
+- **Detailed audit & roadmap:** See [docs/ENGINEERING_AUDIT.md](docs/ENGINEERING_AUDIT.md) for prioritized next steps (outer holdout evaluation, self-contained inference bundles, causal missing-data policy, and transactional storage).
