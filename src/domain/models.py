@@ -137,6 +137,7 @@ class ForecastResult:
     predictions: List[ForecastPoint]
     candidate_evaluations: List[ModelEvaluation] = field(default_factory=list)
     evaluation_protocol: Dict[str, Any] = field(default_factory=dict)
+    feature_columns: List[str] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
 
     def to_dict(self) -> Dict[str, Any]:
@@ -151,6 +152,7 @@ class ForecastResult:
             "predictions": [asdict(p) for p in self.predictions],
             "candidate_evaluations": [c.to_dict() for c in self.candidate_evaluations],
             "evaluation_protocol": self.evaluation_protocol,
+            "feature_columns": list(self.feature_columns),
             "created_at": self.created_at,
         }
 

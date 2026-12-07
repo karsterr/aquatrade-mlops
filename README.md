@@ -30,7 +30,7 @@ flowchart LR
 - **ETL & Data Quality (`src/use_cases/etl_pipeline.py`, `src/domain/validation.py`):** Schema checks, nonnegative/finite measurement enforcement, monthly aggregation preserving nullable `HS_CODE` keys, derived unit prices and trade balances, and IQR outlier profiling.
 - **Analytical Storage (`src/infrastructure/db/`, `src/infrastructure/repositories/`):** DuckDB fact persistence (`fact_trade`), dimensional/summary SQL views (`dim_commodity`, `dim_geography`, `v_monthly_commodity_summary`, `v_top_trading_partners`), and append-only forecast history (`fact_forecasts`).
 - **Recursive Forecasting Tournament (`src/use_cases/forecast_service.py`):** Compares `Naive`, `SeasonalNaive`, `MovingAverage`, `LinearTrend` (legacy name for `LinearRegression` over all engineered features), `RidgeRegression` (`StandardScaler` + `Ridge`), `RandomForest`, and `GradientBoosting` across identical expanding-window, nonoverlapping $H$-month blocks.
-- **Local MLOps Utilities (`src/mlops/`):** Atomic JSON storage (`storage.py`), UUID-versioned `joblib` model registry (`registry.py`), run/dataset SHA-256 experiment tracking (`tracker.py`), and Population Stability Index comparison (`monitoring.py`).
+- **Local MLOps Utilities (`src/mlops/`):** Atomic JSON storage (`storage.py`), UUID-versioned `joblib` model registry storing `feature_columns`, `sklearn_version`, and portable relative artifact paths (`registry.py`), run/dataset SHA-256 experiment tracking with portable relative report paths and NaN-safe aggregate `avg_champion_mape` (`tracker.py`), and Population Stability Index comparison (`monitoring.py`).
 
 ---
 
@@ -38,6 +38,7 @@ flowchart LR
 
 ```text
 aquatrade-mlops/
+├── LICENSE                              # MIT License (code only; dataset rights separate)
 ├── main.py                              # CLI entrypoint (--step all|etl|inspect|forecast|stats|models|runs)
 ├── pyproject.toml                       # pytest and Ruff configuration (Python 3.12)
 ├── requirements.txt                     # Pinned runtime dependencies (-c constraints.txt)
@@ -53,16 +54,14 @@ aquatrade-mlops/
 │   ├── use_cases/                       # ETLService, ForecastService, AquaTradePipeline orchestrator
 │   ├── adapters/                        # Domain mappers, DataInspector, ConsoleReporter
 │   └── mlops/                           # ModelRegistry, ExperimentTracker, DataDriftMonitor, atomic storage
-├── tests/                               # 8 synthetic test suites (57 pytest cases)
+├── tests/                               # 9 synthetic test suites (66 pytest cases)
 ├── docs/
 │   ├── DATA.md                          # Verified dataset profile, schema dictionary, provenance status
 │   ├── BENCHMARK.md                     # Reproducible benchmark protocol and caveats
 │   ├── benchmark-example.json           # Checked-in benchmark artifact with input SHA-256
 │   └── ENGINEERING_AUDIT.md             # Full audit report and prioritized technical debt
 └── data/
-    ├── raw/Aquaculture_Trade_Filtered.csv
-    ├── models/                          # Local registry index & legacy metadata
-    └── experiments/                     # Local run summaries
+    └── raw/Aquaculture_Trade_Filtered.csv  # Bundled raw CSV (runtime DB/models/experiments/reports gitignored)
 ```
 
 ---
@@ -105,7 +104,7 @@ python main.py --step all --top-n 1 --horizon 12
 - `--raw-path` and `--db-path` override input CSV and DuckDB paths (relative paths resolve from repo root).
 - `--top-n` and `--horizon` require positive integers. `forecast` and `stats` require ETL persistence first.
 - `all` runs ETL, inspection, DuckDB persistence, forecasting, and PSI tracking under an experiment run.
-- **Data-readiness note:** Because missing months are explicitly rejected rather than silently imputed, the default top-ranked `--step all` / `--step forecast` run stops on missing target observations in the bundled CSV. ETL and inspection run cleanly on the full dataset; use the benchmark script below for the verified real-data forecasting path.
+- **Data-readiness policy:** Missing observations are never silently zero-filled or imputed. Under the explicit `skip_incomplete_no_imputation` policy, `python main.py --step all` cleanly logs and records incomplete series under a structured `skipped_incomplete` summary (and report artifact) while valid complete series proceed through forecasting, evaluation, registration, and reporting. On the bundled CSV with default settings (`--top-n 5`, `export_vlu` and `import_vlu`), 7 complete series are forecasted and registered while 3 incomplete `export_vlu` series are skipped cleanly.
 
 ### Reproducible Single-Series Benchmark
 
@@ -135,8 +134,8 @@ python -m scripts.benchmark \
 
 ### Automated Quality & Real-Data ETL Profile
 
-- **CI & Test Suite:** **57 passed, 0 failed, 0 skipped** across 8 test modules in `tests/` (synthetic fixtures covering E2E pipeline, recursive leakage regression, horizon/zero/missing validation, ETL, DuckDB, registry, tracker, PSI, and CLI errors), plus clean `ruff check` and `ruff format --check` on Python 3.12 (see [docs/ENGINEERING_AUDIT.md](docs/ENGINEERING_AUDIT.md)).
-- **Bundled CSV Profile (`docs/DATA.md`):** 283,178 raw rows (Jan 1989–Apr 2016, 328 months, 176 geography labels, 130 commodity descriptions) transformed into **125,453 monthly facts** (retaining 43,237 facts with missing `HS_CODE`).
+- **CI & Test Suite:** **66 passed, 0 failed, 0 skipped** across 9 test modules in `tests/` (synthetic fixtures covering E2E pipeline, recursive leakage regression, horizon/zero/missing validation, `skipped_incomplete` data-readiness policy, NaN-safe `avg_champion_mape`, `AppConfig` wiring, portable registry metadata with `feature_columns` and `sklearn_version`, ETL, DuckDB, tracker, PSI, and CLI errors), plus clean `ruff check` and `ruff format --check` (see [docs/ENGINEERING_AUDIT.md](docs/ENGINEERING_AUDIT.md)).
+- **Real-Data End-to-End Pipeline (`python main.py --step all`):** Runs cleanly with exit code 0 on the bundled CSV — 283,178 raw rows transformed into **125,453 monthly facts** (retaining 43,237 facts with missing `HS_CODE`), **7 complete series** forecasted and registered, and **3 incomplete series** cleanly recorded in `skipped_incomplete` without silent imputation.
 
 ### Illustrative Single-Series Benchmark (`docs/benchmark-example.json`)
 
@@ -159,6 +158,5 @@ Measured on `Pacific salmon, frozen` (`export_vlu`, `World`, 328 monthly observa
 ## Limitations & Licensing
 
 - **Dataset provenance:** `data/raw/Aquaculture_Trade_Filtered.csv` has unresolved upstream provenance and redistribution rights; see [docs/DATA.md](docs/DATA.md) before redistributing.
-- **Software license:** No `LICENSE` file is currently applied to the repository.
-- **Legacy tracked metadata:** Historic JSON files under `data/models/` and `data/experiments/` are preserved from pre-audit runs and are not comparable to the current recursive evaluation protocol.
+- **Software license:** Licensed under the [MIT License](LICENSE) (© 2026 Efe Can Kara). This license applies to the repository source code only and does not confer rights to the bundled dataset.
 - **Detailed audit & roadmap:** See [docs/ENGINEERING_AUDIT.md](docs/ENGINEERING_AUDIT.md) for prioritized next steps (outer holdout evaluation, self-contained inference bundles, causal missing-data policy, and transactional storage).

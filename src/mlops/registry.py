@@ -5,10 +5,11 @@ import joblib
 import uuid
 import hashlib
 import re
+import sklearn
 from src.mlops.storage import write_json
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 
 class ModelRegistry:
@@ -19,6 +20,18 @@ class ModelRegistry:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         self.registry_index_file = self.models_dir / "registry_index.json"
 
+    @staticmethod
+    def _extract_feature_columns(
+        model_object: Any, feature_columns: Optional[List[str]] = None
+    ) -> List[str]:
+        """Resolves explicit feature columns or inspects fitted estimator metadata."""
+        if feature_columns is not None:
+            return [str(col) for col in feature_columns]
+        fitted = getattr(model_object, "feature_names_in_", None)
+        if fitted is not None:
+            return [str(col) for col in fitted]
+        return []
+
     def register_model(
         self,
         model_object: Any,
@@ -28,9 +41,10 @@ class ModelRegistry:
         champion_model_name: str,
         metrics: Dict[str, float],
         version: Optional[str] = None,
-        feature_columns: Optional[list] = None,
+        feature_columns: Optional[List[str]] = None,
+        sklearn_version: Optional[str] = None,
     ) -> Path:
-        """Saves a model artifact and updates the registry index."""
+        """Saves a model artifact and updates the registry index with portable metadata."""
         version = version or f"run-{uuid.uuid4().hex}"
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", version) or version in {".", ".."}:
             raise ValueError("Invalid model version.")
@@ -47,16 +61,19 @@ class ModelRegistry:
         # Save model using joblib
         joblib.dump(model_object, artifact_path)
 
-        # Build metadata payload
+        resolved_features = self._extract_feature_columns(model_object, feature_columns)
+
+        # Build metadata payload using portable relative artifact path
         metadata = {
             "series_id": series_id,
             "commodity_desc": commodity_desc,
             "target_metric": target_metric,
             "champion_model_name": champion_model_name,
             "version": version,
-            "artifact_path": artifact_path.name,
+            "artifact_path": Path(artifact_filename).as_posix(),
             "metrics": metrics,
-            "feature_columns": feature_columns or [],
+            "feature_columns": resolved_features,
+            "sklearn_version": sklearn_version or sklearn.__version__,
             "registered_at": datetime.now().isoformat(),
         }
 

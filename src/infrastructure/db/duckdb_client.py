@@ -44,10 +44,16 @@ class DuckDBClient:
             except Exception as e:
                 raise RepositoryError(f"Statement execution failed: {sql} | Error: {e}") from e
 
+    @staticmethod
+    def validate_identifier(name: str) -> str:
+        """Validates a SQL table or view identifier against a strict allowlist pattern."""
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError("Invalid SQL table identifier.")
+        return name
+
     def save_dataframe(self, df: pd.DataFrame, table_name: str, mode: str = "overwrite") -> None:
         """Saves a pandas DataFrame to DuckDB table."""
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table_name):
-            raise ValueError("Invalid SQL table identifier.")
+        self.validate_identifier(table_name)
         with self.get_connection() as conn:
             try:
                 if mode == "overwrite":
@@ -72,32 +78,42 @@ class DuckDBClient:
                     f"Failed to save DataFrame into table '{table_name}': {e}"
                 ) from e
 
-    def initialize_star_schema(self) -> None:
-        """Builds dimensional views and summary aggregates if fact_trade exists."""
+    def initialize_star_schema(
+        self,
+        fact_table_name: str = "fact_trade",
+        dim_commodity_table_name: str = "dim_commodity",
+        dim_geography_table_name: str = "dim_geography",
+        fact_forecast_table_name: str = "fact_forecasts",
+    ) -> None:
+        """Builds dimensional views and summary aggregates if the fact table exists."""
+        fact_table = self.validate_identifier(fact_table_name)
+        dim_commodity = self.validate_identifier(dim_commodity_table_name)
+        dim_geography = self.validate_identifier(dim_geography_table_name)
+        fact_forecasts = self.validate_identifier(fact_forecast_table_name)
         with self.get_connection() as conn:
             try:
                 # Dim Commodity View
-                conn.execute("""
-                    CREATE OR REPLACE VIEW dim_commodity AS
+                conn.execute(f"""
+                    CREATE OR REPLACE VIEW {dim_commodity} AS
                     SELECT DISTINCT
                         HS_CODE AS hs_code,
                         COMMODITY_DESC AS commodity_desc
-                    FROM fact_trade
+                    FROM {fact_table}
                     WHERE COMMODITY_DESC IS NOT NULL;
                 """)
 
                 # Dim Geography View
-                conn.execute("""
-                    CREATE OR REPLACE VIEW dim_geography AS
+                conn.execute(f"""
+                    CREATE OR REPLACE VIEW {dim_geography} AS
                     SELECT DISTINCT
                         GEOGRAPHY_CODE AS geography_code,
                         GEOGRAPHY_DESC AS geography_desc
-                    FROM fact_trade
+                    FROM {fact_table}
                     WHERE GEOGRAPHY_DESC IS NOT NULL;
                 """)
 
                 # Monthly Commodity Summary View
-                conn.execute("""
+                conn.execute(f"""
                     CREATE OR REPLACE VIEW v_monthly_commodity_summary AS
                     SELECT
                         date,
@@ -114,27 +130,27 @@ class DuckDBClient:
                             WHEN SUM(export_qty) > 0 THEN SUM(export_vlu) / SUM(export_qty)
                             ELSE NULL 
                         END AS weighted_export_price
-                    FROM fact_trade
+                    FROM {fact_table}
                     GROUP BY date, COMMODITY_DESC;
                 """)
 
                 # Top Partner View
-                conn.execute("""
+                conn.execute(f"""
                     CREATE OR REPLACE VIEW v_top_trading_partners AS
                     SELECT
                         GEOGRAPHY_DESC AS geography_desc,
                         SUM(export_vlu) AS total_export_value,
                         SUM(import_vlu) AS total_import_value,
                         SUM(COALESCE(export_vlu, 0) + COALESCE(import_vlu, 0)) AS total_trade_volume_usd
-                    FROM fact_trade
+                    FROM {fact_table}
                     WHERE GEOGRAPHY_DESC NOT IN ('World', 'Unknown')
                     GROUP BY GEOGRAPHY_DESC
                     ORDER BY total_trade_volume_usd DESC;
                 """)
 
                 # Forecast Table Schema
-                conn.execute("""
-                    CREATE TABLE IF NOT EXISTS fact_forecasts (
+                conn.execute(f"""
+                    CREATE TABLE IF NOT EXISTS {fact_forecasts} (
                         series_id VARCHAR,
                         commodity_desc VARCHAR,
                         geography_desc VARCHAR,

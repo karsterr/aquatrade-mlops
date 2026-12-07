@@ -72,10 +72,23 @@ class ExperimentTracker:
                 "content_sha256": data_hash,
             }
 
+    def _normalize_artifact_path(self, artifact_path: str) -> str:
+        """Converts artifact paths to portable POSIX relative strings."""
+        raw_path = Path(artifact_path)
+        if not raw_path.is_absolute():
+            return raw_path.as_posix()
+        resolved = raw_path.resolve()
+        for anchor in (self.experiments_dir.resolve(), self.experiments_dir.resolve().parent):
+            try:
+                return resolved.relative_to(anchor).as_posix()
+            except ValueError:
+                continue
+        return resolved.name
+
     def log_artifact(self, artifact_path: str) -> None:
-        """Registers a saved artifact path."""
+        """Registers a saved artifact path as a portable relative POSIX path."""
         if self._current_run:
-            self._current_run["artifacts"].append(str(artifact_path))
+            self._current_run["artifacts"].append(self._normalize_artifact_path(str(artifact_path)))
 
     def end_run(self, status: str = "COMPLETED") -> Dict[str, Any]:
         """Finalizes and persists current run record."""

@@ -1,6 +1,6 @@
 """ML-based time-series forecasting service with automated model selection and backtesting."""
 
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 import numpy as np
 import pandas as pd
 
@@ -16,15 +16,48 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from src.domain.models import ForecastPoint, ModelEvaluation, ForecastResult
 from src.domain.exceptions import InsufficientDataError, ModelTrainingError
 
+BASELINE_MODELS: Tuple[str, ...] = ("Naive", "SeasonalNaive", "MovingAverage")
+ML_MODELS: Tuple[str, ...] = (
+    "LinearTrend",
+    "RidgeRegression",
+    "RandomForest",
+    "GradientBoosting",
+)
+KNOWN_CANDIDATE_MODELS: Tuple[str, ...] = BASELINE_MODELS + ML_MODELS
+
 
 class FeatureEngineer:
     """Creates lag, rolling, seasonal, and trend features for time-series forecasting."""
 
+    DEFAULT_LAGS: Tuple[int, ...] = (1, 2, 3, 6, 12)
+    DEFAULT_ROLLING_WINDOWS: Tuple[int, ...] = (3, 6, 12)
+
+    @classmethod
+    def get_feature_columns(
+        cls,
+        lags: Tuple[int, ...] = DEFAULT_LAGS,
+        rolling_windows: Tuple[int, ...] = DEFAULT_ROLLING_WINDOWS,
+    ) -> List[str]:
+        """Returns the exact ordered list of engineered model feature column names."""
+        columns = ["trend", "month_sin", "month_cos", "quarter"]
+        for lag in lags:
+            columns.append(f"lag_{lag}")
+        for w in rolling_windows:
+            columns.extend(
+                [
+                    f"rolling_mean_{w}",
+                    f"rolling_std_{w}",
+                    f"rolling_min_{w}",
+                    f"rolling_max_{w}",
+                ]
+            )
+        return columns
+
     @staticmethod
     def create_features(
         series: pd.Series,
-        lags: Tuple[int, ...] = (1, 2, 3, 6, 12),
-        rolling_windows: Tuple[int, ...] = (3, 6, 12),
+        lags: Tuple[int, ...] = DEFAULT_LAGS,
+        rolling_windows: Tuple[int, ...] = DEFAULT_ROLLING_WINDOWS,
     ) -> pd.DataFrame:
         df = pd.DataFrame({"target": series.values}, index=series.index)
 
@@ -61,16 +94,26 @@ class ForecastService:
         test_split_months: int = 24,
         min_series_length: int = 36,
         confidence_level: float = 0.95,
+        candidate_models: Optional[List[str]] = None,
     ):
         if test_split_months < 1 or min_series_length < 1 or not 0 < confidence_level < 1:
             raise ValueError("Invalid evaluation configuration.")
+        if candidate_models is not None:
+            if not candidate_models:
+                raise ValueError("candidate_models must be non-empty when specified.")
+            unknown = [m for m in candidate_models if m not in KNOWN_CANDIDATE_MODELS]
+            if unknown:
+                raise ValueError(f"Unsupported candidate model(s): {unknown}")
+            self.candidate_models: Optional[List[str]] = list(dict.fromkeys(candidate_models))
+        else:
+            self.candidate_models = None
         self.test_split_months = test_split_months
         self.min_series_length = min_series_length
         self.confidence_level = confidence_level
 
     def _get_candidate_models(self) -> Dict[str, Any]:
-        """Returns initialized candidate forecasting estimators."""
-        return {
+        """Returns initialized candidate ML forecasting estimators."""
+        all_ml = {
             "LinearTrend": LinearRegression(),
             "RidgeRegression": make_pipeline(StandardScaler(), Ridge(alpha=1.0, random_state=42)),
             "RandomForest": RandomForestRegressor(n_estimators=60, max_depth=6, random_state=42),
@@ -78,6 +121,9 @@ class ForecastService:
                 n_estimators=50, max_depth=4, random_state=42
             ),
         }
+        if self.candidate_models is None:
+            return all_ml
+        return {name: all_ml[name] for name in self.candidate_models if name in all_ml}
 
     def _calculate_metrics(
         self, y_true: np.ndarray, y_pred: np.ndarray, model_name: str
@@ -207,8 +253,21 @@ class ForecastService:
             )
         origins = list(range(len(ts) - blocks * horizon_months, len(ts), horizon_months))
         candidate_models = self._get_candidate_models()
-        baselines = ["Naive", "SeasonalNaive", "MovingAverage"]
-        names = baselines + (list(candidate_models) if origins[0] - 12 > 10 else [])
+        ml_allowed = origins[0] - 12 > 10
+        if self.candidate_models is None:
+            baselines = list(BASELINE_MODELS)
+            names = baselines + (list(candidate_models) if ml_allowed else [])
+        else:
+            baselines = [name for name in self.candidate_models if name in BASELINE_MODELS]
+            names = [
+                name
+                for name in self.candidate_models
+                if name in baselines or (ml_allowed and name in candidate_models)
+            ]
+        if not names:
+            raise InsufficientDataError(
+                "No configured candidate models are eligible for the available training history."
+            )
         actuals = np.concatenate(
             [target_series.iloc[o : o + horizon_months].values for o in origins]
         )
@@ -239,10 +298,17 @@ class ForecastService:
         if champion_name in baselines:
             future_preds = self._forecast_baseline(target_series, horizon_months, champion_name)
             champion_model_obj = {"type": "baseline", "strategy": champion_name}
+            feature_columns = ["target"]
         else:
             champion_model_obj = self._fit(candidate_models[champion_name], target_series)
             future_preds = self._recursive_forecast(
                 champion_model_obj, target_series, horizon_months
+            )
+            fitted_features = getattr(champion_model_obj, "feature_names_in_", None)
+            feature_columns = (
+                [str(col) for col in fitted_features]
+                if fitted_features is not None
+                else FeatureEngineer.get_feature_columns()
             )
 
         # Heuristic uncertainty bands: nominal multiplier is not calibrated coverage.
@@ -283,6 +349,7 @@ class ForecastService:
                 "score_role": "selection validation, not independent test performance",
                 "uncertainty": "uncalibrated heuristic bands",
             },
+            feature_columns=feature_columns,
         )
 
         return result, champion_model_obj

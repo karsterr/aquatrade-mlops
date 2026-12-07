@@ -46,13 +46,29 @@ class ITradeRepository(ABC):
 class DuckDBTradeRepository(ITradeRepository):
     """DuckDB implementation of the Trade repository."""
 
-    def __init__(self, db_client: DuckDBClient):
+    def __init__(
+        self,
+        db_client: DuckDBClient,
+        fact_table_name: str = "fact_trade",
+        dim_commodity_table_name: str = "dim_commodity",
+        dim_geography_table_name: str = "dim_geography",
+        fact_forecast_table_name: str = "fact_forecasts",
+    ):
         self.client = db_client
+        self.fact_table_name = DuckDBClient.validate_identifier(fact_table_name)
+        self.dim_commodity_table_name = DuckDBClient.validate_identifier(dim_commodity_table_name)
+        self.dim_geography_table_name = DuckDBClient.validate_identifier(dim_geography_table_name)
+        self.fact_forecast_table_name = DuckDBClient.validate_identifier(fact_forecast_table_name)
 
     def save_facts(self, df: pd.DataFrame) -> None:
-        """Persists transformed fact data into fact_trade table."""
-        self.client.save_dataframe(df, "fact_trade", mode="overwrite")
-        self.client.initialize_star_schema()
+        """Persists transformed fact data into the configured fact table."""
+        self.client.save_dataframe(df, self.fact_table_name, mode="overwrite")
+        self.client.initialize_star_schema(
+            fact_table_name=self.fact_table_name,
+            dim_commodity_table_name=self.dim_commodity_table_name,
+            dim_geography_table_name=self.dim_geography_table_name,
+            fact_forecast_table_name=self.fact_forecast_table_name,
+        )
 
     def get_time_series(
         self, commodity_desc: str, geography_desc: str = "World", metric: str = "export_vlu"
@@ -74,7 +90,7 @@ class DuckDBTradeRepository(ITradeRepository):
             SELECT 
                 date,
                 {metric} AS value
-            FROM fact_trade
+            FROM {self.fact_table_name}
             WHERE COMMODITY_DESC = ?
               AND GEOGRAPHY_DESC = ?
               AND date IS NOT NULL
@@ -93,14 +109,14 @@ class DuckDBTradeRepository(ITradeRepository):
 
     def get_top_commodities(self, n: int = 10) -> List[str]:
         """Returns top N commodities ranked by combined trade value."""
-        query = """
+        query = f"""
             SELECT 
                 COMMODITY_DESC,
                 SUM(COALESCE(export_vlu, 0) + COALESCE(import_vlu, 0)) AS total_val
-            FROM fact_trade
+            FROM {self.fact_table_name}
             WHERE COMMODITY_DESC IS NOT NULL
             GROUP BY COMMODITY_DESC
-            ORDER BY total_val DESC
+            ORDER BY total_val DESC, COMMODITY_DESC ASC
             LIMIT ?;
         """
         df = self.client.execute_query(query, [n])
@@ -112,7 +128,7 @@ class DuckDBTradeRepository(ITradeRepository):
         return self.client.execute_query(query, [n])
 
     def save_forecasts(self, results: List[ForecastResult]) -> None:
-        """Appends generated forecasts and evaluation metrics to fact_forecasts."""
+        """Appends generated forecasts and evaluation metrics to the configured forecast table."""
         records = []
         for res in results:
             for pred in res.predictions:
@@ -137,20 +153,23 @@ class DuckDBTradeRepository(ITradeRepository):
 
         if records:
             df_forecast = pd.DataFrame(records)
-            self.client.save_dataframe(df_forecast, "fact_forecasts", mode="append")
+            self.client.save_dataframe(df_forecast, self.fact_forecast_table_name, mode="append")
 
     def get_forecasts(self, commodity_desc: Optional[str] = None) -> pd.DataFrame:
         """Retrieves stored forecast predictions."""
         if commodity_desc:
             query = (
-                "SELECT * FROM fact_forecasts WHERE commodity_desc = ? ORDER BY forecast_date ASC"
+                f"SELECT * FROM {self.fact_forecast_table_name} "
+                "WHERE commodity_desc = ? ORDER BY forecast_date ASC"
             )
             return self.client.execute_query(query, [commodity_desc])
-        return self.client.execute_query("SELECT * FROM fact_forecasts ORDER BY forecast_date ASC")
+        return self.client.execute_query(
+            f"SELECT * FROM {self.fact_forecast_table_name} ORDER BY forecast_date ASC"
+        )
 
     def get_summary_stats(self) -> Dict[str, Any]:
         """Calculates global summary figures from DuckDB."""
-        query = """
+        query = f"""
             SELECT
                 COUNT(*) AS total_records,
                 MIN(date) AS min_date,
@@ -159,7 +178,7 @@ class DuckDBTradeRepository(ITradeRepository):
                 SUM(import_vlu) AS total_import_usd,
                 COUNT(DISTINCT COMMODITY_DESC) AS total_commodities,
                 COUNT(DISTINCT GEOGRAPHY_DESC) AS total_geographies
-            FROM fact_trade;
+            FROM {self.fact_table_name};
         """
         df = self.client.execute_query(query)
         if not df.empty:

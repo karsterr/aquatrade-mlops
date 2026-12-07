@@ -47,11 +47,7 @@ class AppConfig:
     default_target_metrics: List[str] = field(
         default_factory=lambda: [
             "export_vlu",
-            "export_qty",
             "import_vlu",
-            "import_qty",
-            "export_unit_price",
-            "import_unit_price",
         ]
     )
 
