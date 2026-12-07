@@ -6,7 +6,9 @@ was found in the repository or its dataset history. An exact filename web search
 also returned no source. Column labels alone do not establish provenance or rights.
 The file has been preserved. The owner must supply the original source, access date,
 filtering recipe, classification revision, and explicit redistribution terms before
-claiming attribution or a dataset license. Software licensing is separate.
+claiming attribution or a dataset license. Software licensing is separate: the
+repository code is distributed under the MIT License in `LICENSE`, which does not
+grant redistribution rights for the bundled CSV dataset.
 
 ## Verified file contents
 
@@ -53,11 +55,18 @@ checks emptiness and negative measures, not dataset fitness for forecasting.
 
 Repository series extraction inserts missing calendar months as missing observations.
 It does not interpolate prices or equate absent quantities with observed zeros.
-Forecasting rejects gaps, missing/nonfinite/negative targets, and duplicate dates.
-No implicit imputation uses future observations. Resolve reporting semantics before
-adding a causal, origin-specific imputation policy.
+`ForecastService` rejects gaps, missing/nonfinite/negative targets, and duplicate dates.
+In `AquaTradePipeline`, an explicit no-imputation data-readiness gate checks each
+candidate series before forecasting: series with missing observations, calendar gaps,
+or insufficient history are logged and recorded in a structured `skipped_incomplete`
+summary (never zero-filled), while complete series proceed through forecasting,
+evaluation, registration, and reporting. No implicit imputation uses future
+observations. Resolve reporting semantics before adding a causal, origin-specific
+imputation policy.
 
 CI uses only synthetic fixtures in `tests/conftest.py`; no raw file or credentials
-are needed. Historical experiment and model metadata remain in Git for preservation,
-but their old scores came from the superseded evaluation procedure and are not valid
-benchmarks. Some reference local artifacts that are not tracked.
+are needed. Stale pre-audit experiment and model metadata JSON files containing
+non-portable Windows absolute paths and superseded scores have been removed from
+Git tracking. Runtime model/experiment metadata and artifacts are local gitignored
+outputs under `data/models/`, `data/experiments/`, and `data/reports/` using portable
+relative paths.
