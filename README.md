@@ -4,6 +4,8 @@ A local Python data-engineering and time-series forecasting pipeline for monthly
 
 > **Scope note:** This is a local, reproducible portfolio prototype—not a hosted service or production deployment. The bundled dataset labels describe US imports and exports (not full bilateral global trade).
 
+**Demo Video (1080p60, 1:24):** [Watch technical walkthrough on YouTube](https://youtu.be/gz_Z0z23Kbw)
+
 ---
 
 ## Architecture & Workflow
